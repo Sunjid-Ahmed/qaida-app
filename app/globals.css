@@ -1,0 +1,10 @@
+@import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Amiri+Quran&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body { @apply bg-stone-50 text-stone-900 dark:bg-stone-950 dark:text-stone-100 font-bangla; }
+.arabic { font-family: 'Amiri Quran', 'Scheherazade New', serif; direction: rtl; line-height: 2.2; }
+.btn { @apply inline-flex items-center gap-1 rounded-full bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:opacity-50; }
+.btn-ghost { @apply inline-flex items-center gap-1 rounded-full border border-stone-300 dark:border-stone-700 px-3 py-1.5 text-sm hover:bg-stone-100 dark:hover:bg-stone-800; }
+.card { @apply rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-4 shadow-sm; }
