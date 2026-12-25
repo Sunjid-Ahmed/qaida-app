@@ -15,6 +15,19 @@
 //   (url like "Alafasy/mp3/001001.mp3", served from verses.quran.com).
 // - Chapter audio + word segments: chapter_recitations/{reciter}/{id}?segments=true
 // - Tajweed colour markup: api.alquran.cloud/v1/surah/{id}/quran-tajweed
+// - Word-level fields (verified live 2026-12-25, surah 1 + 112): with
+//   language=bn & words=true every word carries
+//     translation:     { text: "নামে", language_name: "bengali" }   (bn meaning)
+//     transliteration: { text: "bis'mi", language_name: "english" } (Latin)
+//   even when word_fields is restricted to text_indopak,audio_url.
+//   The Bangla-script pronunciation shown under each word is NOT from the
+//   API: it is converter-generated from that Latin transliteration
+//   (lib/banglaPronunciation.ts) and must stay labelled helper/needs-review.
+
+import {
+  ayahBanglaPronunciation,
+  wordBanglaPronunciation,
+} from "./banglaPronunciation";
 
 export const QURAN_API = "https://api.quran.com/api/v4";
 export const ALQURAN_API = "https://api.alquran.cloud/v1";
@@ -35,11 +48,20 @@ export interface Chapter {
 export interface Word {
   id: number;
   position: number;
-  char_type_name: string;
+  char_type_name: string; // "word" | "end" (ayah-end marker)
   text_indopak: string;
   audio_url: string | null;
-  translation?: { text: string };
-  transliteration?: { text: string | null };
+  /** Quran.com word meaning; Bengali because language=bn (verified above). */
+  translation?: { text: string; language_name?: string };
+  /** Quran.com Latin transliteration of the word (null for end markers). */
+  transliteration?: { text: string | null; language_name?: string };
+  /** Convenience copy of translation.text ("" when absent / end marker). */
+  meaningBn: string;
+  /**
+   * Bangla-script pronunciation helper, converter-generated from the Latin
+   * transliteration. Helper only — needs qari review; label it in the UI.
+   */
+  banglaPronunciation: string;
 }
 export interface Verse {
   id: number;
@@ -50,6 +72,8 @@ export interface Verse {
   translation: string;
   audioUrl: string | null;
   tajweed?: string;
+  /** Full-ayah Bangla pronunciation helper line (needs-review, see Word). */
+  banglaPronunciation: string;
 }
 
 async function getJson(url: string) {
@@ -115,17 +139,37 @@ async function fetchTajweed(chapterId: number) {
   return map;
 }
 
+function enrichWord(w: any): Word {
+  const word: Word = {
+    id: w.id,
+    position: w.position,
+    char_type_name: w.char_type_name,
+    text_indopak: w.text_indopak,
+    audio_url: w.audio_url ?? null,
+    translation: w.translation,
+    transliteration: w.transliteration,
+    meaningBn: w.char_type_name === "word" ? w.translation?.text ?? "" : "",
+    banglaPronunciation: "",
+  };
+  word.banglaPronunciation = wordBanglaPronunciation(word);
+  return word;
+}
+
 function merge(raw: any[], audio: Map<string, string>, mk: Map<string, string>, tj: Map<string, string>): Verse[] {
-  return raw.map((v) => ({
-    id: v.id,
-    verse_number: v.verse_number,
-    verse_key: v.verse_key,
-    text_indopak: v.text_indopak,
-    words: v.words ?? [],
-    translation: mk.get(v.verse_key) ?? v.translations?.[0]?.text?.replace(/<[^>]+>/g, "") ?? "",
-    audioUrl: audio.get(v.verse_key) ?? null,
-    tajweed: tj.get(v.verse_key),
-  }));
+  return raw.map((v) => {
+    const words: Word[] = (v.words ?? []).map(enrichWord);
+    return {
+      id: v.id,
+      verse_number: v.verse_number,
+      verse_key: v.verse_key,
+      text_indopak: v.text_indopak,
+      words,
+      translation: mk.get(v.verse_key) ?? v.translations?.[0]?.text?.replace(/<[^>]+>/g, "") ?? "",
+      audioUrl: audio.get(v.verse_key) ?? null,
+      tajweed: tj.get(v.verse_key),
+      banglaPronunciation: ayahBanglaPronunciation(words),
+    };
+  });
 }
 
 export async function fetchSurah(id: number): Promise<{ verses: Verse[]; translator: string }> {
