@@ -1,17 +1,70 @@
 "use client";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import type { QaidaLesson } from "@/data/qaida";
 import { loadProgress, saveProgress, touchStreak } from "@/lib/store";
+import DisplayToggles, { useDisplayPrefs } from "@/components/DisplayToggles";
 
 // One lesson: lines with upload-audio slot (teacher recording) + own voice
 // recording to compare. No TTS anywhere. Quiz at the end; >=60% unlocks next.
+//
+// Ported from qaida-phase3 LinePlayer/DisplayToggles: Bangla pronunciation
+// under every line with a pronunciation-only toggle (no meaning toggle —
+// Qaida lines have no translation), and instant pause/resume for the
+// uploaded audio on one shared element (src-guard, no re-buffer).
+// Qaida content stays labelled needs-review.
 export default function QaidaLessonClient({ lesson, nextId }: { lesson: QaidaLesson; nextId: string | null }) {
   const [uploads, setUploads] = useState<Record<number, string>>({});
   const [recordings, setRecordings] = useState<Record<number, string>>({});
   const [recordingAt, setRecordingAt] = useState<number | null>(null);
+  const [playingLine, setPlayingLine] = useState<number | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const prefs = useDisplayPrefs();
+
+  useEffect(() => {
+    return () => {
+      audioRef.current?.pause();
+    };
+  }, []);
+
+  // Instant pause/resume for uploaded teacher audio: same element,
+  // src/currentTime untouched when resuming the same line.
+  function toggleUpload(i: number) {
+    const audio = audioRef.current;
+    const url = uploads[i];
+    if (!audio || !url) return;
+    if (playingLine === i && audio.src === url) {
+      if (!audio.paused) {
+        audio.pause();
+        return;
+      }
+      if (audio.currentTime > 0 && !audio.ended) {
+        audio.play().catch(() => {});
+        return;
+      }
+      audio.currentTime = 0; // ended: replay same file, no re-buffer
+      audio.play().catch(() => {});
+      return;
+    }
+    if (audio.src !== url) audio.src = url;
+    else audio.currentTime = 0;
+    setPlayingLine(i);
+    audio.play().catch(() => setIsPlaying(false));
+  }
+
+  function handleUpload(i: number, file: File | undefined) {
+    if (!file) return;
+    // Replacing the file on the line that is loaded: stop the old one.
+    if (playingLine === i) {
+      audioRef.current?.pause();
+      setPlayingLine(null);
+      setIsPlaying(false);
+    }
+    setUploads((u) => ({ ...u, [i]: URL.createObjectURL(file) }));
+  }
 
   async function toggleRecord(i: number) {
     if (recordingAt === i) {
@@ -38,45 +91,94 @@ export default function QaidaLessonClient({ lesson, nextId }: { lesson: QaidaLes
   }
 
   return (
-    <div>
+    <div className="page-enter">
       <h1 className="text-2xl font-bold">{lesson.titleBn}</h1>
       <p className="mt-2 leading-relaxed">{lesson.introBn}</p>
-      <p className="mt-2 rounded-lg bg-amber-100 dark:bg-amber-900/40 p-2 text-sm">
+      <p className="mt-2 rounded-lg bg-amber-100 p-2 text-sm dark:bg-amber-900/40">
         ⚠️ এই পাঠটি যাচাই-সাপেক্ষ (needs review)। সঠিক উচ্চারণ শিক্ষকের মুখে শুনে শিখুন — এখানে কোনো কৃত্রিম কণ্ঠ (TTS) ব্যবহার করা হয়নি।
       </p>
 
-      <div className="mt-4 space-y-3">
-        {lesson.items.map((item, i) => (
-          <div key={i} className="card">
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="arabic text-4xl" dir="rtl">{item.ar}</span>
-              <span className="flex-1">
-                <span className="font-semibold">{item.bn}</span>
-                {item.note && <span className="block text-sm text-stone-500">{item.note}</span>}
-              </span>
+      {/* Shared element for uploaded teacher audio (pause/resume in place). */}
+      <audio
+        ref={audioRef}
+        preload="auto"
+        className="hidden"
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+        onEnded={() => setIsPlaying(false)}
+      />
+
+      <div className="mt-4">
+        {/* Qaida: pronunciation toggle ONLY — no meaning toggle. */}
+        <DisplayToggles prefs={prefs} showMeaningToggle={false} />
+      </div>
+
+      <div className="stagger space-y-3">
+        {lesson.items.map((item, i) => {
+          const isActive = playingLine === i;
+          const linePlaying = isActive && isPlaying;
+          return (
+            <div key={i} className={`card reader-card ${isActive ? "is-active" : ""}`}>
+              <div className="flex flex-col items-center gap-1 text-center">
+                <span className="arabic text-4xl" dir="rtl">{item.ar}</span>
+                {prefs.showPronunciation && (
+                  <span className="font-semibold" dir="auto">
+                    <span className="text-xs font-normal text-stone-500 dark:text-stone-400">
+                      উচ্চারণ (সহায়ক, needs review):{" "}
+                    </span>
+                    {item.bn}
+                  </span>
+                )}
+                {item.note && (
+                  <span className="max-w-[420px] text-sm text-stone-500 dark:text-stone-400">
+                    {item.note}
+                  </span>
+                )}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-sm">
+                {uploads[i] ? (
+                  <>
+                    <button className="btn" onClick={() => toggleUpload(i)}>
+                      {linePlaying ? "⏸ বিরতি দিন" : isActive ? "▶ আবার চালান" : "▶ শিক্ষকের অডিও শুনুন"}
+                    </button>
+                    <label className="btn-ghost cursor-pointer">
+                      🎧 অডিও বদলান
+                      <input
+                        type="file" accept="audio/*" className="hidden"
+                        onChange={(e) => handleUpload(i, e.target.files?.[0])}
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-xs text-stone-500 dark:text-stone-400">
+                      অডিও এখনো আপলোড করা হয়নি (needs review)
+                    </span>
+                    <label className="btn-ghost cursor-pointer border-dashed">
+                      🎧 শিক্ষকের অডিও আপলোড
+                      <input
+                        type="file" accept="audio/*" className="hidden"
+                        onChange={(e) => handleUpload(i, e.target.files?.[0])}
+                      />
+                    </label>
+                  </>
+                )}
+                <button
+                  className={`btn-ghost ${recordingAt === i ? "bg-red-500 text-white" : ""}`}
+                  onClick={() => toggleRecord(i)}
+                >
+                  {recordingAt === i ? "⏹ রেকর্ড থামান" : "🎙️ নিজে রেকর্ড করুন"}
+                </button>
+                {recordings[i] && <audio controls src={recordings[i]} className="h-9" />}
+              </div>
+              {(uploads[i] || recordings[i]) && (
+                <p className="mt-1 text-center text-xs text-stone-500 dark:text-stone-400">
+                  শিক্ষকের অডিও ও নিজের রেকর্ডিং পাশাপাশি শুনে মিলিয়ে দেখুন।
+                </p>
+              )}
             </div>
-            <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-              <label className="btn-ghost cursor-pointer">
-                🎧 শিক্ষকের অডিও আপলোড
-                <input
-                  type="file" accept="audio/*" className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) setUploads((u) => ({ ...u, [i]: URL.createObjectURL(f) }));
-                  }}
-                />
-              </label>
-              {uploads[i] && <audio controls src={uploads[i]} className="h-9" />}
-              <button className="btn-ghost" onClick={() => toggleRecord(i)}>
-                {recordingAt === i ? "⏹ রেকর্ড থামান" : "🎙️ নিজে রেকর্ড করুন"}
-              </button>
-              {recordings[i] && <audio controls src={recordings[i]} className="h-9" />}
-            </div>
-            {(uploads[i] || recordings[i]) && (
-              <p className="mt-1 text-xs text-stone-500">শিক্ষকের অডিও ও নিজের রেকর্ডিং পাশাপাশি শুনে মিলিয়ে দেখুন।</p>
-            )}
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       <Quiz lesson={lesson} nextId={nextId} />
@@ -113,9 +215,9 @@ function Quiz({ lesson, nextId }: { lesson: QaidaLesson; nextId: string | null }
   }
 
   return (
-    <section className="card mt-8">
+    <section className="card reader-card mt-8">
       <h2 className="text-xl font-bold">✏️ ছোট কুইজ</h2>
-      <p className="text-sm text-stone-500">সঠিক নামটি বেছে নিন। ৬০% বা বেশি পেলে পরের পাঠ খুলবে।</p>
+      <p className="text-sm text-stone-500 dark:text-stone-400">সঠিক নামটি বেছে নিন। ৬০% বা বেশি পেলে পরের পাঠ খুলবে।</p>
       {questions.map((q, i) => (
         <div key={i} className="mt-4">
           <p className="arabic text-3xl" dir="rtl">{q.ar}</p>
